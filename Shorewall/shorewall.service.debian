@@ -8,17 +8,16 @@
 Description=Shorewall IPv4 firewall
 Documentation=man:shorewall(8)
 Wants=network-online.target
-After=network-online.target
-Conflicts=iptables.service firewalld.service
+After=network-online.target nftables.service
+Conflicts=iptables.service firewalld.service nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 EnvironmentFile=-/etc/default/shorewall
-StandardOutput=syslog
-ExecStart=/sbin/shorewall $OPTIONS start $STARTOPTIONS
+ExecStart=/usr/sbin/shorewall $OPTIONS start $STARTOPTIONS
 ExecStop=/usr/share/shorewall/stop_service shorewall
-ExecReload=/sbin/shorewall $OPTIONS reload $RELOADOPTIONS
+ExecReload=/usr/sbin/shorewall $OPTIONS reload $RELOADOPTIONS
 
 [Install]
 WantedBy=basic.target

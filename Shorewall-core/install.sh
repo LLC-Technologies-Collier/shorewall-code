@@ -22,7 +22,7 @@
 #	along with this program; if not, see <http://www.gnu.org/licenses/>.
 #
 
-VERSION=xxx # The Build script inserts the actual version
+VERSION=6.0.0~alpha5
 PRODUCT=shorewall-core
 Product="Shorewall Core"
 

@@ -125,13 +125,46 @@ shorewall_start () {
 
   echo "done."
 
-  if [ -n "$SAVE_IPSETS" -a -f "$SAVE_IPSETS" ]; then
+  if [ -n "$SAVE_IPSETS" ] && [ -f "$SAVE_IPSETS" ] && [ ! -L "$SAVE_IPSETS" ]; then
 
       printf "Restoring ipsets: "
 
       if [ "${BACKEND:-nft}" = nft ]; then
-	  if ! ${NFT:-nft} -f "$SAVE_IPSETS"; then
-	      echo_notdone
+	  if ! grep -qE -- '^(-N|create )' "$SAVE_IPSETS"; then
+	      for PRODUCT in $PRODUCTS; do
+		  if setstatedir; then
+		      case "$PRODUCT" in
+			  shorewall|shorewall-lite) _fam=ip ;;
+			  shorewall6|shorewall6-lite) _fam=ip6 ;;
+			  *) continue ;;
+		      esac
+		      (
+			  umask 077
+			  awk -v fam="$_fam" '
+			      $0 ~ "^table " fam " shorewall \\{" { in_tbl=1; next }
+			      in_tbl && /^}/ { in_tbl=0; next }
+			      in_tbl && /^[[:space:]]*set[[:space:]]+[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]*\{/ {
+				  s=$0; sub(/^[[:space:]]*set[[:space:]]+/, "", s); sub(/[[:space:]]*\{.*/, "", s)
+				  cur_set=s; next
+			      }
+			      in_tbl && cur_set != "" && /elements = \{/ { in_el=1; sub(/.*elements = \{/, "") }
+			      in_tbl && in_el {
+				  if (/\}/) { sub(/\}.*/, ""); in_el=0 }
+				  n = split($0, parts, ",")
+				  for (i=1; i<=n; i++) {
+				      e = parts[i]
+				      gsub(/^[ \t]+|[ \t]+$/, "", e)
+				      if (e == "" || e ~ /expires 0s/) continue
+				      gsub(/timeout [^ ]+ /, "", e)
+				      gsub(/expires /, "timeout ", e)
+				      print "add element " fam " shorewall " cur_set " { " e " }"
+				  }
+			      }
+			      in_tbl && /^[[:space:]]*\}/ { cur_set="" }
+			  ' "$SAVE_IPSETS" > "${STATEDIR}/.nft-saved-sets"
+		      ) || echo_notdone
+		  fi
+	      done
 	  fi
       elif command -v ipset >/dev/null 2>&1; then
 	  if ! ipset -R < "$SAVE_IPSETS"; then
@@ -150,6 +183,26 @@ shorewall_stop () {
   local PRODUCT
   local STATEDIR
 
+  if [ -n "$SAVE_IPSETS" ] && [ "${BACKEND:-nft}" = nft ]; then
+      echo "Saving ipsets: "
+      mkdir -p "$(dirname "$SAVE_IPSETS")"
+      (
+	  umask 077
+	  _tmp=$(mktemp "$(dirname "$SAVE_IPSETS")/.save_ipsets.XXXXXX") || exit 1
+	  if { ${NFT:-nft} list sets table ip shorewall 2>/dev/null; ${NFT:-nft} list sets table ip6 shorewall 2>/dev/null; } > "$_tmp"; then
+	      if grep -qE -- '^[[:space:]]*set ' "$_tmp"; then
+		  mv -f "$_tmp" "$SAVE_IPSETS"
+	      else
+		  rm -f "$_tmp"
+	      fi
+	  else
+	      rm -f "$_tmp"
+	      exit 1
+	  fi
+      ) || echo_notdone
+      echo "done."
+  fi
+
   printf "Clearing \"Shorewall-based firewalls\": "
   for PRODUCT in $PRODUCTS; do
       if setstatedir; then
@@ -159,26 +212,21 @@ shorewall_stop () {
 
   echo "done."
 
-  if [ -n "$SAVE_IPSETS" ]; then
+  if [ -n "$SAVE_IPSETS" ] && [ "${BACKEND:-nft}" != nft ] && command -v ipset >/dev/null 2>&1; then
 
       echo "Saving ipsets: "
 
-      mkdir -p $(dirname "$SAVE_IPSETS")
-      if [ "${BACKEND:-nft}" = nft ]; then
-	  if { ${NFT:-nft} list sets ip 2>/dev/null; ${NFT:-nft} list sets ip6 2>/dev/null; } > "${SAVE_IPSETS}.tmp"; then
-	      grep -qE -- '^[[:space:]]*set ' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
+      mkdir -p "$(dirname "$SAVE_IPSETS")"
+      (
+	  umask 077
+	  _tmp=$(mktemp "$(dirname "$SAVE_IPSETS")/.save_ipsets.XXXXXX") || exit 1
+	  if ipset -S > "$_tmp"; then
+	      grep -qE -- '^(-N|create )' "$_tmp" && mv -f "$_tmp" "$SAVE_IPSETS" || rm -f "$_tmp"
 	  else
-	      rm -f "${SAVE_IPSETS}.tmp"
-	      echo_notdone
+	      rm -f "$_tmp"
+	      exit 1
 	  fi
-      elif command -v ipset >/dev/null 2>&1; then
-	  if ipset -S > "${SAVE_IPSETS}.tmp"; then
-	      grep -qE -- '^(-N|create )' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
-	  else
-	      rm -f "${SAVE_IPSETS}.tmp"
-	      echo_notdone
-	  fi
-      fi
+      ) || echo_notdone
 
       echo "done."
   fi

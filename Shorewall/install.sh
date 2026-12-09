@@ -403,7 +403,7 @@ if [ -n "$SERVICEDIR" ]; then
     make_parent_directory ${DESTDIR}${SERVICEDIR} 0755
     [ -z "$SERVICEFILE" ] && SERVICEFILE=${PRODUCT}.service
     run_install $OWNERSHIP -m 0644 $SERVICEFILE ${DESTDIR}${SERVICEDIR}/${PRODUCT}.service
-    [ ${SBINDIR} != /sbin ] && eval sed -i \'s\|/sbin/\|${SBINDIR}/\|\' ${DESTDIR}${SERVICEDIR}/${PRODUCT}.service
+    [ ${SBINDIR} != /sbin ] && eval sed -i \'s\|=/sbin/\|=${SBINDIR}/\|\' ${DESTDIR}${SERVICEDIR}/${PRODUCT}.service
     echo "Service file $SERVICEFILE installed as ${DESTDIR}${SERVICEDIR}/${PRODUCT}.service"
 fi
 

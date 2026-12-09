@@ -338,7 +338,7 @@ our %EXPORT_TAGS = ( internal => [ qw( create_temp_script
 
 Exporter::export_ok_tags('internal');
 
-our $VERSION = 'MODULEVERSION';
+our $VERSION = '6.0_0';
 
 #
 # describe the current command, it's present progressive, and it's completion.
@@ -907,7 +907,7 @@ sub initialize($;$$$$) {
 		    TC_SCRIPT               => '',
 		    EXPORT                  => 0,
 		    KLUDGEFREE              => '',
-		    VERSION                 => '5.2.9-Beta1',
+		    VERSION                 => '6.0.0~alpha5',
 		    CAPVERSION              => 50207 ,
 		    BLACKLIST_LOG_TAG       => '',
 		    RELATED_LOG_TAG         => '',
@@ -5313,7 +5313,10 @@ our %detect_capability =
     );
 
 sub _nft_bin() {
-    my $nft = $config{NFT} || which('nft') || ( -x '/usr/sbin/nft' ? '/usr/sbin/nft' : ( -x '/sbin/nft' ? '/sbin/nft' : 'nft' ) );
+    my $nft = $config{NFT} || which('nft') || ( -x '/usr/sbin/nft' ? '/usr/sbin/nft' : ( -x '/sbin/nft' ? '/sbin/nft' : '' ) );
+    if ( $nft && $nft !~ m{/} ) {
+	$nft = which($nft) || '';
+    }
     return $nft;
 }
 
@@ -5322,10 +5325,20 @@ sub _nft_probe( $ ) {
     my $nft     = _nft_bin();
     my $fam     = $family == F_IPV4 ? 'ip' : 'ip6';
 
+    return 0 unless defined $nft && length $nft && -x $nft;
+
     $snippet =~ s/__FAM__/$fam/g;
     $snippet =~ s/\}\s*\}\s*$/}; }\n/;
 
-    open( my $fh, '|-', "$nft -c -f - >/dev/null 2>&1" ) or return 0;
+    my $pid = open( my $fh, '|-' );
+    return 0 unless defined $pid;
+    if ( $pid == 0 ) {
+	open( STDOUT, '>', '/dev/null' );
+	open( STDERR, '>', '/dev/null' );
+	{ exec( $nft, '-c', '-f', '-' ); }
+	require POSIX;
+	POSIX::_exit(127);
+    }
     print $fh $snippet;
     close( $fh );
     return $? == 0 ? 1 : 0;
@@ -5333,23 +5346,24 @@ sub _nft_probe( $ ) {
 
 my %nft_always_on = map { $_ => 1 } qw(
     MULTIPORT XMULTIPORT IPRANGE_MATCH COMMENTS GOTO_TARGET LOG_TARGET
-    IPSET_MATCH IPSET_V5 NFACCT_MATCH KLUDGEFREE BASIC_EMATCH
+    IPSET_MATCH IPSET_V5 KLUDGEFREE BASIC_EMATCH
     RESTORE_WAIT_OPTION WAIT_OPTION
 );
 
 my %nft_always_off = map { $_ => 1 } qw(
+    OLD_CONNTRACK_MATCH NFACCT_MATCH
     AUDIT_TARGET CONDITION_MATCH IPP2P_MATCH TARPIT_TARGET ULOG_TARGET
     IMQ_TARGET IPMARK_TARGET LOGMARK_TARGET CHECKSUM_TARGET
 );
 
 sub detect_nft_capability( $ ) {
     my $cap = shift;
-    my $fam = $family == F_IPV4 ? 'ip' : 'ip6';
+    my $fam = ( $family // F_IPV4 ) == F_IPV4 ? 'ip' : 'ip6';
 
     return 1 if $nft_always_on{$cap};
     return 0 if $nft_always_off{$cap};
 
-    if ( $cap eq 'CONNTRACK_MATCH' || $cap eq 'NEW_CONNTRACK_MATCH' || $cap eq 'OLD_CONNTRACK_MATCH' ) {
+    if ( $cap eq 'CONNTRACK_MATCH' || $cap eq 'NEW_CONNTRACK_MATCH' ) {
 	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; ct state established,related accept; } }\n");
     } elsif ( $cap eq 'ADDRTYPE' || $cap eq 'ADDRTYPE_OPT' ) {
 	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; fib daddr type local accept; } }\n");

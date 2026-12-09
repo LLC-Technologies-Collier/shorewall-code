@@ -49,7 +49,7 @@ our @EXPORT = qw( process_tos
 		  generate_matrix
 		  );
 our @EXPORT_OK = qw( initialize );
-our $VERSION = 'MODULEVERSION';
+our $VERSION = '6.0_0';
 
 our $family;
 
@@ -676,6 +676,11 @@ sub process_stoppedrules() {
 # Generate the rules required when DOCKER=Yes
 #
 sub create_docker_rules() {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	warning_message 'DOCKER=Yes legacy xtables chain integration is not used under BACKEND=nft; Docker manages its own rules independently';
+	return;
+    }
+
     my $bridge = $config{DOCKER_BRIDGE};
 
     add_commands( $nat_table->{PREROUTING} , '[ -n "$g_docker" ] && echo "-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER" >&3' );
