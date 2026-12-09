@@ -9,17 +9,16 @@ Description=Shorewall IPv6 firewall
 Documentation=man:shorewall6(8)
 Wants=network-online.target
 After=network-online.target
-After=shorewall.service
-Conflicts=ip6tables.service firewalld.service
+After=shorewall.service nftables.service
+Conflicts=ip6tables.service firewalld.service nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 EnvironmentFile=-/etc/default/shorewall6
-StandardOutput=syslog
-ExecStart=/sbin/shorewall -6 $OPTIONS start $STARTOPTIONS
+ExecStart=/usr/sbin/shorewall -6 $OPTIONS start $STARTOPTIONS
 ExecStop=/usr/share/shorewall/stop_service shorewall6
-ExecReload=/sbin/shorewall -6 $OPTIONS reload $RELOADOPTIONS
+ExecReload=/usr/sbin/shorewall -6 $OPTIONS reload $RELOADOPTIONS
 
 [Install]
 WantedBy=basic.target
