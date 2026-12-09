@@ -52,7 +52,11 @@ shorewall_init_start () {
     printf "Initializing \"Shorewall-based firewalls\": "
 
     if [ -n "$SAVE_IPSETS" -a -f "$SAVE_IPSETS" ]; then
-	ipset -R < "$SAVE_IPSETS"
+	if [ "${BACKEND:-nft}" = nft ]; then
+	    ${NFT:-nft} -f "$SAVE_IPSETS" || true
+	elif command -v ipset >/dev/null 2>&1; then
+	    ipset -R < "$SAVE_IPSETS"
+	fi
     fi
 
     for PRODUCT in $PRODUCTS; do
@@ -94,10 +98,18 @@ shorewall_init_stop () {
 
     if [ -n "$SAVE_IPSETS" ]; then
 	mkdir -p $(dirname "$SAVE_IPSETS")
-	if ipset -S > "${SAVE_IPSETS}.tmp"; then
-	    grep -qE -- '^(-N|create )' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
-	else
-	    rm -f "${SAVE_IPSETS}.tmp"
+	if [ "${BACKEND:-nft}" = nft ]; then
+	    if { ${NFT:-nft} list sets ip 2>/dev/null; ${NFT:-nft} list sets ip6 2>/dev/null; } > "${SAVE_IPSETS}.tmp"; then
+		grep -qE -- '^[[:space:]]*set ' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
+	    else
+		rm -f "${SAVE_IPSETS}.tmp"
+	    fi
+	elif command -v ipset >/dev/null 2>&1; then
+	    if ipset -S > "${SAVE_IPSETS}.tmp"; then
+		grep -qE -- '^(-N|create )' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
+	    else
+		rm -f "${SAVE_IPSETS}.tmp"
+	    fi
 	fi
     fi
 

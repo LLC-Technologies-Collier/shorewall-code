@@ -45,25 +45,33 @@ setup_product_environment() { # $1 = if non-empty, source shorewallrc again now 
 	shorewall)
 	    g_product="Shorewall"
 	    g_family=4
-	    g_tool=iptables
+	    g_nft_family=ip
+	    g_nft_table=shorewall
+	    g_tool=${NFT:-nft}
 	    g_lite=
 	    ;;
 	shorewall6)
 	    g_product="Shorewall6"
 	    g_family=6
-	    g_tool=ip6tables
+	    g_nft_family=ip6
+	    g_nft_table=shorewall
+	    g_tool=${NFT:-nft}
 	    g_lite=
 	    ;;
 	shorewall-lite)
 	    g_product="Shorewall Lite"
 	    g_family=4
-	    g_tool=iptables
+	    g_nft_family=ip
+	    g_nft_table=shorewall
+	    g_tool=${NFT:-nft}
 	    g_lite=Yes
 	    ;;
 	shorewall6-lite)
 	    g_product="Shorewall6 Lite"
 	    g_family=6
-	    g_tool=ip6tables
+	    g_nft_family=ip6
+	    g_nft_table=shorewall
+	    g_tool=${NFT:-nft}
 	    g_lite=Yes
 	    ;;
 	*)

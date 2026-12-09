@@ -142,7 +142,11 @@ echo "Uninstalling $Product $VERSION"
 [ -n "$SANDBOX" ] && configure=0
 
 if [ $configure -eq 1 ]; then
-    if qt iptables -L shorewall -n && [ ! -f ${SBINDIR}/shorewall ]; then
+    if qt nft list table ip shorewall && [ ! -f ${SBINDIR}/shorewall ]; then
+	${SBINDIR}/$PRODUCT clear
+    elif qt nft list table ip6 shorewall && [ ! -f ${SBINDIR}/shorewall6 ]; then
+	${SBINDIR}/$PRODUCT clear
+    elif qt iptables -L shorewall -n && [ ! -f ${SBINDIR}/shorewall ]; then
 	${SBINDIR}/$PRODUCT clear
     elif qt ip6tables -L shorewall -n && [ ! -f ${SBINDIR}/shorewall6 ]; then
 	${SBINDIR}/$PRODUCT clear

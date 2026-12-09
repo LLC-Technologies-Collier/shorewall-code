@@ -225,15 +225,15 @@ qt1()
 # Determine if Shorewall[6] is "running"
 #
 product_is_started() {
-    qt1 $g_tool -L shorewall -n
+    ${NFT:-nft} list chain "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" shorewall_started >/dev/null 2>&1
 }
 
 shorewall_is_started() {
-    qt1 $IPTABLES -L shorewall -n
+    ${NFT:-nft} list chain ip "${g_nft_table:-shorewall}" shorewall_started >/dev/null 2>&1
 }
 
 shorewall6_is_started() {
-    qt1 $IP6TABLES -L shorewall -n
+    ${NFT:-nft} list chain ip6 "${g_nft_table:-shorewall}" shorewall_started >/dev/null 2>&1
 }
 
 #
@@ -544,6 +544,12 @@ in_network() # $1 = IP address, $2 = CIDR network
 #
 chain_exists() # $1 = chain name, $2 = table name (optional)
 {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local _tbl="${2:-filter}"
+	local _ch="$1"
+	${NFT:-nft} list chain "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" "${_tbl}_${_ch}" >/dev/null 2>&1
+	return $?
+    fi
     qt1 $g_tool -t ${2:-filter} -L $1 -n
 }
 
