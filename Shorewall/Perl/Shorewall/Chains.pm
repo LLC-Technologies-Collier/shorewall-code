@@ -36,6 +36,7 @@ use Socket;
 use Shorewall::Config qw(:DEFAULT :internal);
 use Shorewall::Zones;
 use Shorewall::IPAddrs;
+use Shorewall::Nft;
 use strict;
 use sort 'stable';
 
@@ -7186,7 +7187,16 @@ sub split_host_list( $$;$ ) {
 # Set up the IPTABLES-related run-time variables
 #
 sub set_chain_variables() {
-    if ( $family == F_IPV4 ) {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	if ( $config{NFT} ) {
+	    emit( qq(NFT="$config{NFT}"),
+		  '[ -x "$NFT" ] || startup_error "NFT=$NFT does not exist or is not executable"' );
+	} else {
+	    emit( '[ -z "$NFT" ] && NFT=$(mywhich nft)',
+		  '[ -n "$NFT" -a -x "$NFT" ] || startup_error "Can\'t find nft executable"' );
+	}
+	emit( 'g_tool=$NFT' );
+    } elsif ( $family == F_IPV4 ) {
 	my $checkname = 0;
 	my $iptables  = $config{IPTABLES};
 
@@ -7270,7 +7280,9 @@ sub set_chain_variables() {
 # Emit code that marks the firewall as not started.
 #
 sub mark_firewall_not_started() {
-    if ( $family == F_IPV4 ) {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	emit ( 'qt1 ${NFT:-nft} delete chain $g_nft_family $g_nft_table shorewall_started' );
+    } elsif ( $family == F_IPV4 ) {
 	emit ( 'qt1 $IPTABLES -L shorewall -n && qt1 $IPTABLES -F shorewall && qt1 $IPTABLES -X shorewall' );
     } else {
 	emit ( 'qt1 $IP6TABLES -L shorewall -n && qt1 $IP6TABLES -F shorewall && qt1 $IP6TABLES -X shorewall' );
@@ -8826,6 +8838,37 @@ sub save_docker_rules($) {
 
 sub save_dynamic_chains() {
 
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	my $fam = $family == F_IPV4 ? 'ip' : 'ip6';
+	emit( 'if [ "$COMMAND" = reload ] || [ "$COMMAND" = restart ]; then' );
+	push_indent;
+	emithd <<"EOF";
+rm -f \${VARDIR}/.nft-dynamic-state
+if \${NFT:-nft} list table $fam shorewall >/dev/null 2>&1; then
+    for _m in dynamic_src_vmap dynamic_dst_vmap; do
+        \${NFT:-nft} list map $fam shorewall "\$_m" 2>/dev/null | awk -v fam="$fam" -v m="\$_m" '
+            /elements = \\{/ { in_el=1; sub(/.*elements = \\{/, "") }
+            in_el {
+                if (/\\}/) { sub(/\\}.*/, ""); in_el=0 }
+                n = split(\$0, parts, ",")
+                for (i=1; i<=n; i++) {
+                    s = parts[i]
+                    gsub(/^[ \\t]+|[ \\t]+\$/, "", s)
+                    if (s == "" || s ~ /expires 0s/) continue
+                    gsub(/timeout [^ ]+ /, "", s)
+                    gsub(/expires /, "timeout ", s)
+                    print "add element " fam " shorewall " m " { " s " }"
+                }
+            }
+        ' >> \${VARDIR}/.nft-dynamic-state
+    done
+fi
+EOF
+	pop_indent;
+	emit( "fi\n" );
+	return;
+    }
+
     my $tool    = $family == F_IPV4 ? '${IPTABLES}'      : '${IP6TABLES}';
     my $utility = $family == F_IPV4 ? 'iptables-restore' : 'ip6tables-restore';
 
@@ -8983,6 +9026,15 @@ sub ensure_ipsets( @ ) {
 # Generate the save_ipsets() function
 #
 sub create_save_ipsets() {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	emit( "#\n# Native nftables backend does not use ipset\n#",
+	      'save_ipsets() {',
+	      '    return 0',
+	      '}',
+	      '' );
+	return;
+    }
+
     my @ipsets = all_ipsets;
 
     emit( "#\n#Save the ipsets specified by the SAVE_IPSETS setting and by dynamic zones and blacklisting\n#",
@@ -9089,6 +9141,14 @@ sub create_save_ipsets() {
 }
 
 sub create_load_ipsets() {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	emit( "#\n# Native nftables backend does not use ipset\n#",
+	      'load_ipsets() {',
+	      '    return 0',
+	      '}',
+	      '' );
+	return;
+    }
 
     my @ipsets = all_ipsets; #Dynamic Zone IPSETS
 
@@ -9244,6 +9304,29 @@ sub create_netfilter_load( $ ) {
     my $test = shift;
 
     $mode = NULL_MODE;
+
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	my @vt = valid_tables;
+	create_nft_load(
+	    $test,
+	    $family,
+	    \%chain_table,
+	    \@vt,
+	    \@builtins,
+	    {
+		emit_sh    => sub { emit(@_) },
+		enter_cat  => sub { enter_cat_mode },
+		enter_cmd  => sub { enter_cmd_mode },
+		ensure_cat => sub { ensure_cat_mode },
+		ensure_cmd => sub { ensure_cmd_mode },
+		emit_cat    => sub { emit_unindented($_) for @_ },
+		emit_cmd    => sub { emit($_) for @_ },
+		push_indent => sub { push_indent },
+		pop_indent  => sub { pop_indent },
+	    },
+	);
+	return;
+    }
 
     emit ( '#',
 	   '# Create the input to iptables-restore/ip6tables-restore and pass that input to the utility',
@@ -9402,6 +9485,23 @@ sub preview_netfilter_load() {
 
     $mode = NULL_MODE;
 
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	my @vt = valid_tables;
+	preview_nft_load(
+	    $family,
+	    \%chain_table,
+	    \@vt,
+	    \@builtins,
+	    {
+		ensure_cat => sub { },
+		ensure_cmd => sub { },
+		emit_cat   => sub { print "$_\n" for @_ },
+		emit_cmd   => sub { print "$_\n" for @_ },
+	    },
+	);
+	return;
+    }
+
     push_indent;
 
     enter_cat_mode1;
@@ -9493,6 +9593,29 @@ sub preview_netfilter_load() {
 #
 sub create_stop_load( $ ) {
     my $test = shift;
+
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	my @vt = valid_tables;
+	create_nft_stop_load(
+	    $test,
+	    $family,
+	    \%chain_table,
+	    \@vt,
+	    \@builtins,
+	    {
+		emit_sh    => sub { emit(@_) },
+		enter_cat  => sub { enter_cat_mode },
+		enter_cmd  => sub { enter_cmd_mode },
+		ensure_cat => sub { ensure_cat_mode },
+		ensure_cmd => sub { ensure_cmd_mode },
+		emit_cat    => sub { emit_unindented($_) for @_ },
+		emit_cmd    => sub { emit($_) for @_ },
+		push_indent => sub { push_indent },
+		pop_indent  => sub { pop_indent },
+	    },
+	);
+	return;
+    }
 
     my $utility = $family == F_IPV4 ? 'iptables-restore' : 'ip6tables-restore';
     my $UTILITY = $family == F_IPV4 ? 'IPTABLES_RESTORE' : 'IP6TABLES_RESTORE';
