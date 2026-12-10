@@ -105,10 +105,25 @@ progress_message3() # $* = Message
 }
 
 #
+# Run an nft command, aborting on failure
+#
+run_nft()
+{
+    if ! ${NFT:-nft} "$@"; then
+	error_message "ERROR: Command \"${NFT:-nft} $*\" Failed"
+	stop_firewall
+	exit 2
+    fi
+}
+
+#
 # Set a standard chain's policy
 #
 setpolicy() # $1 = name of chain, $2 = policy
 {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	return 0
+    fi
     run_iptables -P $1 $2
 }
 
@@ -636,7 +651,11 @@ EOF
 	for provider in $@; do
 	    eval interface=\$${provider}_interface
 
-	    qt $g_tool -t mangle -F ~$provider
+	    if [ "${BACKEND:-nft}" = nft ]; then
+		qt ${NFT:-nft} flush chain $g_nft_family $g_nft_table mangle_sw_${provider}
+	    else
+		qt $g_tool -t mangle -F ~$provider
+	    fi
 
 	    eval load=\$${provider}_load
 	    eval mark=\$${provider}_mark
@@ -653,14 +672,41 @@ $currentload - $load
 EOF
 )
 
-		case $nload in
-		    .*|0.*)
-			run_iptables -t mangle -A ~$provider -m statistic --mode random --probability $nload -j MARK --set-mark $mark
-			;;
-		    *)
-			run_iptables -t mangle -A ~$provider -j MARK --set-mark $mark
-			;;
-		esac
+		if [ "${BACKEND:-nft}" = nft ]; then
+		    case $mark in
+			*/*)
+			    mval=${mark%/*}
+			    mmask=${mark#*/}
+			    minv=$(printf '0x%x' $(( (~mmask) & 0xffffffff )))
+			    mark_expr="meta mark set meta mark & $minv | $mval"
+			    ;;
+			*)
+			    mark_expr="meta mark set $mark"
+			    ;;
+		    esac
+		    case $nload in
+			.*|0.*)
+			    nint=$(bc <<EOF
+scale=0
+( $nload * 100000000 ) / 1
+EOF
+)
+			    run_nft add rule $g_nft_family $g_nft_table mangle_sw_${provider} numgen random mod 100000000 \< $nint $mark_expr
+			    ;;
+			*)
+			    run_nft add rule $g_nft_family $g_nft_table mangle_sw_${provider} $mark_expr
+			    ;;
+		    esac
+		else
+		    case $nload in
+			.*|0.*)
+			    run_iptables -t mangle -A ~$provider -m statistic --mode random --probability $nload -j MARK --set-mark $mark
+			    ;;
+			*)
+			    run_iptables -t mangle -A ~$provider -j MARK --set-mark $mark
+			    ;;
+		    esac
+		fi
 	    fi
 	done
     fi
@@ -944,20 +990,23 @@ disable_ipv6() {
     temp="$($IP -f inet6 addr list 2> /dev/null)"
 
     if [ -n "$temp" ]; then
-	if [ -x "$IP6TABLES" ]; then
-	    $IP6TABLES -P FORWARD DROP
-	    $IP6TABLES -P INPUT DROP
-	    $IP6TABLES -P OUTPUT DROP
-	    $IP6TABLES -F
-	    $IP6TABLES -X
-
-	    for temp in $(find_loopback_interfaces); do
-		$IP6TABLES -A OUTPUT -o $temp -j ACCEPT
-		$IP6TABLES -A INPUT  -i $temp -j ACCEPT
-	    done
-	else
-	    error_message "WARNING: DISABLE_IPV6=Yes in shorewall.conf but this system does not appear to have ip6tables"
-	fi
+	${NFT:-nft} -f - <<EOF
+add table ip6 shorewall_disable_ipv6
+delete table ip6 shorewall_disable_ipv6
+table ip6 shorewall_disable_ipv6 {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+    chain output {
+        type filter hook output priority filter; policy drop;
+        oifname "lo" accept
+    }
+}
+EOF
     fi
 }
 
@@ -1070,19 +1119,10 @@ delete_proxyarp() {
 clear_firewall() {
     stop_firewall
 
-    setpolicy INPUT ACCEPT
-    setpolicy FORWARD ACCEPT
-    setpolicy OUTPUT ACCEPT
-
-    run_iptables -F
-    qt $IPTABLES -t raw -F
+    ${NFT:-nft} delete table "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" 2> /dev/null || true
 
     if [ -n "$DISABLE_IPV6" ]; then
-	if [ -x $IP6TABLES ]; then
-    	    $IP6TABLES -P INPUT   ACCEPT 2> /dev/null
-	    $IP6TABLES -P OUTPUT  ACCEPT 2> /dev/null
-	    $IP6TABLES -P FORWARD ACCEPT 2> /dev/null
-	fi
+	${NFT:-nft} delete table ip6 shorewall_disable_ipv6 2> /dev/null || true
     fi
 
     run_clear_exit
@@ -1378,12 +1418,21 @@ delete_proxyndp() {
 clear_firewall() {
     stop_firewall
 
-    setpolicy INPUT ACCEPT
-    setpolicy FORWARD ACCEPT
-    setpolicy OUTPUT ACCEPT
+    if [ "${BACKEND:-nft}" = nft ]; then
+	if ${NFT:-nft} list table ip6 ${g_nft_table:-shorewall} >/dev/null 2>&1; then
+	    ${NFT:-nft} delete table ip6 ${g_nft_table:-shorewall}
+	fi
+	if ${NFT:-nft} list table ip6 shorewall_disable_ipv6 >/dev/null 2>&1; then
+	    ${NFT:-nft} delete table ip6 shorewall_disable_ipv6
+	fi
+    else
+	setpolicy INPUT ACCEPT
+	setpolicy FORWARD ACCEPT
+	setpolicy OUTPUT ACCEPT
 
-    run_iptables -F
-    qt $IP6TABLES -t raw -F
+	run_iptables -F
+	qt $IP6TABLES -t raw -F
+    fi
 
     run_clear_exit
 

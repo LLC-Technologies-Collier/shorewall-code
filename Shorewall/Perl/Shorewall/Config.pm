@@ -962,6 +962,9 @@ sub initialize($;$$$$) {
 	  IP => undef,
 	  TC => undef,
 	  IPSET => undef,
+	  NFT => undef,
+	  BACKEND => undef,
+	  NFT_COUNTERS => undef,
 	  PERL => undef,
 	  PATH => undef,
 	  SHOREWALL_SHELL => undef,
@@ -5309,8 +5312,101 @@ our %detect_capability =
       XMULTIPORT => \&Xmultiport,
     );
 
+sub _nft_bin() {
+    my $nft = $config{NFT} || which('nft') || ( -x '/usr/sbin/nft' ? '/usr/sbin/nft' : ( -x '/sbin/nft' ? '/sbin/nft' : 'nft' ) );
+    return $nft;
+}
+
+sub _nft_probe( $ ) {
+    my $snippet = shift;
+    my $nft     = _nft_bin();
+    my $fam     = $family == F_IPV4 ? 'ip' : 'ip6';
+
+    $snippet =~ s/__FAM__/$fam/g;
+    $snippet =~ s/\}\s*\}\s*$/}; }\n/;
+
+    open( my $fh, '|-', "$nft -c -f - >/dev/null 2>&1" ) or return 0;
+    print $fh $snippet;
+    close( $fh );
+    return $? == 0 ? 1 : 0;
+}
+
+my %nft_always_on = map { $_ => 1 } qw(
+    MULTIPORT XMULTIPORT IPRANGE_MATCH COMMENTS GOTO_TARGET LOG_TARGET
+    IPSET_MATCH IPSET_V5 NFACCT_MATCH KLUDGEFREE BASIC_EMATCH
+    RESTORE_WAIT_OPTION WAIT_OPTION
+);
+
+my %nft_always_off = map { $_ => 1 } qw(
+    AUDIT_TARGET CONDITION_MATCH IPP2P_MATCH TARPIT_TARGET ULOG_TARGET
+    IMQ_TARGET IPMARK_TARGET LOGMARK_TARGET CHECKSUM_TARGET
+);
+
+sub detect_nft_capability( $ ) {
+    my $cap = shift;
+    my $fam = $family == F_IPV4 ? 'ip' : 'ip6';
+
+    return 1 if $nft_always_on{$cap};
+    return 0 if $nft_always_off{$cap};
+
+    if ( $cap eq 'CONNTRACK_MATCH' || $cap eq 'NEW_CONNTRACK_MATCH' || $cap eq 'OLD_CONNTRACK_MATCH' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; ct state established,related accept; } }\n");
+    } elsif ( $cap eq 'ADDRTYPE' || $cap eq 'ADDRTYPE_OPT' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; fib daddr type local accept; } }\n");
+    } elsif ( $cap eq 'RPFILTER_MATCH' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook prerouting priority -150; fib saddr . iif oif exists accept; } }\n");
+    } elsif ( $cap eq 'HASHLIMIT_MATCH' ) {
+	my $atype = $family == F_IPV4 ? 'ipv4_addr' : 'ipv6_addr';
+	return _nft_probe("table __FAM__ _sw_probe {\n    set s { type $atype; flags dynamic; }\n    chain c { type filter hook input priority 0; add \@s { $fam saddr limit rate 10/second } accept; }\n}\n");
+    } elsif ( $cap eq 'TCPMSS_TARGET' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook forward priority 0; tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu; } }\n");
+    } elsif ( $cap eq 'MARK_ANYWHERE' || $cap eq 'EXMARK' || $cap eq 'FWMARK_RT_MASK' || $cap eq 'MARK' || $cap eq 'MARK_TARGET' || $cap eq 'XMARK' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook prerouting priority -150; meta mark set meta mark & 0xffffff00 | 0x00000001; } }\n");
+    } elsif ( $cap eq 'CONNMARK' || $cap eq 'XCONNMARK' || $cap eq 'CONNMARK_MATCH' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook prerouting priority -150; ct mark set meta mark & 0x000000ff; } }\n");
+    } elsif ( $cap eq 'NAT_ENABLED' || $cap eq 'MASQUERADE_TGT' || $cap eq 'PERSISTENT_SNAT' || $cap eq 'NAT_INPUT_CHAIN' ) {
+	my $addr = $family == F_IPV4 ? '127.0.0.1' : '::1';
+	return _nft_probe("table __FAM__ _sw_probe { chain post { type nat hook postrouting priority 100; snat to $addr persistent; } }\n");
+    } elsif ( $cap eq 'NETMAP_TGT' ) {
+	my $pfx = $family == F_IPV4 ? '10.0.0.0/24' : 'fd00::/64';
+	return _nft_probe("table __FAM__ _sw_probe { chain post { type nat hook postrouting priority 100; snat $fam prefix to $pfx; } }\n");
+    } elsif ( $cap eq 'RAW_TABLE' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain r { type filter hook prerouting priority -300; accept; } }\n");
+    } elsif ( $cap eq 'NOTRACK' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain r { type filter hook prerouting priority -300; notrack; } }\n");
+    } elsif ( $cap eq 'MANGLE_ENABLED' || $cap eq 'MANGLE_FORWARD' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain m { type filter hook forward priority -150; accept; } }\n");
+    } elsif ( $cap eq 'CT_TARGET' || $cap eq 'HELPERS_ENABLED' ) {
+	return _nft_probe("table __FAM__ _sw_probe {\n    ct helper ftp_h { type \"ftp\" protocol tcp; }\n    chain c { type filter hook prerouting priority 0; ct helper set \"ftp_h\"; }\n}\n");
+    } elsif ( $cap eq 'OWNER_MATCH' || $cap eq 'OWNER_NAME_MATCH' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook output priority 0; meta skuid 0 accept; } }\n");
+    } elsif ( $cap eq 'CONNLIMIT_MATCH' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; ct count over 10 drop; } }\n");
+    } elsif ( $cap eq 'POLICY_MATCH' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; meta ipsec exists accept; } }\n");
+    } elsif ( $cap eq 'NFQUEUE_TARGET' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook input priority 0; queue num 0; } }\n");
+    } elsif ( $cap eq 'SECMARK' ) {
+	return _nft_probe("table __FAM__ _sw_probe {\n    secmark s { \"system_u:object_r:unlabeled_t:s0\" }\n    chain c { type filter hook input priority 0; meta secmark set \"s\"; }\n}\n");
+    } elsif ( $cap eq 'TPROXY_TGT' ) {
+	return _nft_probe("table __FAM__ _sw_probe { chain c { type filter hook prerouting priority -150; meta l4proto tcp tproxy to :8080 accept; } }\n");
+    }
+
+    return 0;
+}
+
+sub determine_nft_capabilities() {
+    $capabilities{CAPVERSION} = 60000;
+    $capabilities{BACKEND}    = 'nft';
+    determine_kernelversion;
+    $globals{KLUDGEFREE} = $capabilities{KLUDGEFREE} = 1;
+}
+
 sub detect_capability( $ ) {
     my $capability = shift;
+
+    return detect_nft_capability( $capability ) if ( $config{BACKEND} // 'nft' ) eq 'nft';
+
     my $function = $detect_capability{ $capability };
 
     assert( ( reftype( $function ) || '' ) eq 'CODE' );
@@ -5337,6 +5433,8 @@ sub have_capability( $;$ ) {
 # Determine which optional facilities are supported by iptables/netfilter
 #
 sub determine_capabilities() {
+
+    return determine_nft_capabilities() if ( $config{BACKEND} // 'nft' ) eq 'nft';
 
     my $pid     = $$;
 
@@ -5840,22 +5938,24 @@ sub read_capabilities() {
 #
 sub get_capabilities($) 
 {
-    $iptables = $config{$toolNAME};
+    if ( ( $config{BACKEND} // 'nft' ) ne 'nft' ) {
+	$iptables = $config{$toolNAME};
 
-    if ( $iptables ) {
-	fatal_error "$toolNAME=$iptables does not exist or is not executable" unless -x $iptables;
-    } else {
-	fatal_error "Can't find $toolname executable" unless $iptables = which $toolname;
+	if ( $iptables ) {
+	    fatal_error "$toolNAME=$iptables does not exist or is not executable" unless -x $iptables;
+	} else {
+	    fatal_error "Can't find $toolname executable" unless $iptables = which $toolname;
+	}
+	#
+	# Determine if iptables supports the -w option unless we already have
+	# existing capabilities
+	#
+	$iptablesw = qt1( "$iptables -w -n -L INPUT") ? '-w' : '' unless $_[0];
+
+	my $iptables_restore=$iptables . '-restore';
+
+	fatal_error "$iptables_restore does not exist or is not executable" unless -x $iptables_restore;
     }
-    #
-    # Determine if iptables supports the -w option unless we already have
-    # existing capabilities
-    #
-    $iptablesw = qt1( "$iptables -w -n -L INPUT") ? '-w' : '' unless $_[0];
-
-    my $iptables_restore=$iptables . '-restore';
-
-    fatal_error "$iptables_restore does not exist or is not executable" unless -x $iptables_restore;
 
     $tc = $config{TC} || which 'tc';
 
@@ -6596,6 +6696,7 @@ sub get_configuration( $$$ ) {
 
     default_yes_no 'SAVE_ARPTABLES'             , '';
     default_yes_no 'STARTUP_ENABLED'            , 'Yes';
+    default_yes_no 'NFT_COUNTERS'               , 'Yes';
     default_yes_no 'DELAYBLACKLISTLOAD'         , '';
 
     warning_message 'DELAYBLACKLISTLOAD=Yes is not supported by Shorewall ' . $globals{VERSION} if $config{DELAYBLACKLISTLOAD};

@@ -97,9 +97,30 @@ sub generate_script_1( $ ) {
 	copy2 $globals{SHAREDIRPL} . '/lib.common' , $debug;
     }
 
+sub _audit_nft_exit_script( $ ) {
+    my $file = shift;
+    return unless ( $config{BACKEND} // 'nft' ) eq 'nft';
+    return unless defined $file && -f $file;
+
+    open( my $fh, '<', $file ) or return;
+    my $lineno = 0;
+    while ( my $line = <$fh> ) {
+	$lineno++;
+	next if $line =~ /^\s*#/;
+	if ( $line =~ /\b(?:run_iptables|iptables|ip6tables)\b|\$\{?IP6?TABLES\}?/ ) {
+	    close $fh;
+	    fatal_error "Legacy xtables call detected in $file line $lineno under BACKEND=nft; migrate to run_nft() or nft commands";
+	}
+    }
+    close $fh;
+}
+
     my $lib = find_file 'lib.private';
 
-    copy2( $lib, $debug ) if -f $lib;
+    if ( -f $lib ) {
+	_audit_nft_exit_script( $lib );
+	copy2( $lib, $debug );
+    }
 
     emithd<<'EOF';
 ################################################################################
@@ -108,6 +129,8 @@ sub generate_script_1( $ ) {
 EOF
 
     for my $exit ( qw/init start tcclear started stop stopped clear restored enabled disabled/ ) {
+	my $ef = find_file $exit;
+	_audit_nft_exit_script( $ef ) if -f $ef;
 	emit "\nrun_${exit}_exit() {";
 	push_indent;
 	append_file $exit or emit 'true';
@@ -116,6 +139,8 @@ EOF
     }
 
     for my $exit ( qw/isusable findgw/ ) {
+	my $ef = find_file $exit;
+	_audit_nft_exit_script( $ef ) if -f $ef;
 	emit "\nrun_${exit}_exit() {";
 	push_indent;
 	append_file($exit, 1) or emit 'true';
@@ -167,7 +192,7 @@ sub generate_script_2() {
     }
 
     if ( $family == F_IPV4 ) {
-	emit( 'g_family=4' );
+	emit( 'g_family=4', 'g_nft_family=ip', 'g_nft_table=shorewall' );
 
 	if ( $export ) {
 	    emit ( qq(g_confdir=$shorewallrc1{CONFDIR}/shorewall-lite),
@@ -185,7 +210,7 @@ sub generate_script_2() {
 		 );
 	}
     } else {
-	emit( 'g_family=6' );
+	emit( 'g_family=6', 'g_nft_family=ip6', 'g_nft_table=shorewall' );
 
 	if ( $export ) {
 	    emit ( qq(g_confdir=$shorewallrc1{CONFDIR}/shorewall6-lite),
@@ -364,7 +389,9 @@ sub generate_script_2() {
 #
 sub generate_script_3() {
 
-    if ( $family == F_IPV4 ) {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	progress_message2 "Creating nftables input...";
+    } elsif ( $family == F_IPV4 ) {
 	progress_message2 "Creating iptables-restore input...";
     } else {
 	progress_message2 "Creating ip6tables-restore input...";
@@ -480,32 +507,45 @@ sub generate_script_3() {
 
     add_addresses;
 
-    emit( '',
-	  'if [ $COMMAND = restore ]; then',
-	  '    iptables_save_file=${VARDIR}/$(basename $0)-iptables',
-	  '    if [ -f $iptables_save_file ]; then',
-	  '        [ -n "$g_counters" ] && options=--counters'
-	);
-
-    if ( $family == F_IPV4 ) {
-	emit( '        cat $iptables_save_file | $IPTABLES_RESTORE $options # Use this nonsensical form to appease SELinux' );
-
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
 	emit( '',
-	      '        arptables_save_file=${VARDIR}/$(basename $0)-arptables',
-	      '        if [ -f $arptables_save_file ]; then',
-	      '            cat $arptables_save_file | $ARPTABLES_RESTORE',
-	      '        fi')
-	    if $config{SAVE_ARPTABLES};
-
+	      'if [ $COMMAND = restore ]; then',
+	      '    nft_save_file=${VARDIR}/$(basename $0).nft',
+	      '    if [ -f $nft_save_file ]; then',
+	      '        ${NFT:-nft} -f $nft_save_file || fatal_error "Failed to restore $nft_save_file"',
+	      '    else',
+	      '       fatal_error "$nft_save_file does not exist"',
+	      '    fi',
+	      ''
+	    );
     } else {
-	emit '        cat $iptables_save_file | $IP6TABLES_RESTORE $options # Use this nonsensical form to appease SELinux'
-    }
+	emit( '',
+	      'if [ $COMMAND = restore ]; then',
+	      '    iptables_save_file=${VARDIR}/$(basename $0)-iptables',
+	      '    if [ -f $iptables_save_file ]; then',
+	      '        [ -n "$g_counters" ] && options=--counters'
+	    );
 
-    emit( '    else',
-	  '       fatal_error "$iptables_save_file does not exist"',
-	  '    fi',
-	  ''
-	);
+	if ( $family == F_IPV4 ) {
+	    emit( '        cat $iptables_save_file | $IPTABLES_RESTORE $options # Use this nonsensical form to appease SELinux' );
+
+	    emit( '',
+		  '        arptables_save_file=${VARDIR}/$(basename $0)-arptables',
+		  '        if [ -f $arptables_save_file ]; then',
+		  '            cat $arptables_save_file | $ARPTABLES_RESTORE',
+		  '        fi')
+		if $config{SAVE_ARPTABLES};
+
+	} else {
+	    emit '        cat $iptables_save_file | $IP6TABLES_RESTORE $options # Use this nonsensical form to appease SELinux'
+	}
+
+	emit( '    else',
+	      '       fatal_error "$iptables_save_file does not exist"',
+	      '    fi',
+	      ''
+	    );
+    }
 
     push_indent;
     setup_load_distribution;
@@ -532,11 +572,16 @@ EOF
     setup_forwarding( $family , 0 );
     pop_indent;
 
-    emit( '    run_start_exit', 
-	  '    do_iptables -N shorewall',
-	  '' );
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	emit( '    run_start_exit',
+	      '' );
+    } else {
+	emit( '    run_start_exit',
+	      '    do_iptables -N shorewall',
+	      '' );
 
-    emit( '    do_iptables -A shorewall -m recent --set --name %CURRENTTIME' ) if have_capability 'RECENT_MATCH';
+	emit( '    do_iptables -A shorewall -m recent --set --name %CURRENTTIME' ) if have_capability 'RECENT_MATCH';
+    }
 
     emit( "    set_state Started $config_dir",
 	  '    my_pathname=$(my_pathname)',

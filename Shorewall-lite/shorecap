@@ -63,9 +63,13 @@ setup_product_environment
 
 SHOREWALL_VERSION=$(cat /usr/share/shorewall-lite/version)
 
-[ -n "$IPTABLES" ] || IPTABLES=$(mywhich iptables)
+[ -n "$NFT" ] || NFT=$(mywhich nft)
 
-g_tool=$IPTABLES
+g_nft_family=ip
+g_nft_table=shorewall
+g_tool=$NFT
+BACKEND=nft
+CAPVERSION=60000
 
 VERBOSITY=0
 load_kernel_modules No

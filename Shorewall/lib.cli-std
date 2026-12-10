@@ -73,57 +73,72 @@ std_get_config() {
 	    setup_logread
 	fi
 
-	if [ $g_family -eq 4 ]; then
-	    if [ -n "$IPTABLES" ]; then
-		if [ ! -x "$IPTABLES" ]; then
-		    fatal_error "The program specified in IPTABLES does not exist or is not executable"
+	if [ "${BACKEND:-nft}" = nft ]; then
+	    if [ -n "$NFT" ]; then
+		if [ ! -x "$NFT" ]; then
+		    fatal_error "The program specified in NFT ($NFT) does not exist or is not executable"
 		fi
 	    else
-		IPTABLES=$(mywhich iptables 2> /dev/null)
-		if [ -z "$IPTABLES" ] ; then
-		    fatal_error "Can't find iptables executable"
+		NFT=$(mywhich nft 2> /dev/null)
+		if [ -z "$NFT" ] ; then
+		    fatal_error "Can't find nft executable"
 		fi
 	    fi
 
-	    g_tool=$IPTABLES
+	    g_tool=$NFT
 	else
-	    if [ -n "$IP6TABLES" ]; then
-		if [ ! -x "$IP6TABLES" ]; then
-		    fatal_error "The program specified in IP6TABLES does not exist or is not executable"
+	    if [ $g_family -eq 4 ]; then
+		if [ -n "$IPTABLES" ]; then
+		    if [ ! -x "$IPTABLES" ]; then
+			fatal_error "The program specified in IPTABLES does not exist or is not executable"
+		    fi
+		else
+		    IPTABLES=$(mywhich iptables 2> /dev/null)
+		    if [ -z "$IPTABLES" ] ; then
+			fatal_error "Can't find iptables executable"
+		    fi
 		fi
+
+		g_tool=$IPTABLES
 	    else
-		IP6TABLES=$(mywhich ip6tables 2> /dev/null)
-		if [ -z "$IP6TABLES" ] ; then
-		    fatal_error "Can't find ip6tables executable"
+		if [ -n "$IP6TABLES" ]; then
+		    if [ ! -x "$IP6TABLES" ]; then
+			fatal_error "The program specified in IP6TABLES does not exist or is not executable"
+		    fi
+		else
+		    IP6TABLES=$(mywhich ip6tables 2> /dev/null)
+		    if [ -z "$IP6TABLES" ] ; then
+			fatal_error "Can't find ip6tables executable"
+		    fi
 		fi
+
+		g_tool=$IP6TABLES
 	    fi
 
-	    g_tool=$IP6TABLES
-	fi
-
-	if [ -n "$IPSET" ]; then
-	    case "$IPSET" in
-		*/*)
-		    if [ ! -x "$IPSET" ] ; then
-			fatal_error "The program specified in IPSET ($IPSET) does not exist or is not executable"
-		    fi
-		    ;;
-		ipset)
-		    #
-		    # Old config files had this as default
-		    #
-		    IPSET=''
-		    ;;
-		*)
-		    prog="$(mywhich $IPSET 2> /dev/null)"
-		    if [ -z "$prog" ] ; then
-			fatal_error "Can't find $IPSET executable"
-		    fi
-		    IPSET=$prog
-		    ;;
-	    esac
-	else
-	    IPSET=''
+	    if [ -n "$IPSET" ]; then
+		case "$IPSET" in
+		    */*)
+			if [ ! -x "$IPSET" ] ; then
+			    fatal_error "The program specified in IPSET ($IPSET) does not exist or is not executable"
+			fi
+			;;
+		    ipset)
+			#
+			# Old config files had this as default
+			#
+			IPSET=''
+			;;
+		    *)
+			prog="$(mywhich $IPSET 2> /dev/null)"
+			if [ -z "$prog" ] ; then
+			    fatal_error "Can't find $IPSET executable"
+			fi
+			IPSET=$prog
+			;;
+		esac
+	    else
+		IPSET=''
+	    fi
 	fi
 
 	if [ -n "$TC" ]; then
@@ -1239,25 +1254,48 @@ safe_commands() {
 	    ;;
     esac
 
+    if [ "$command" = "restart" -o "$command" = "reload" ]; then
+	if [ -s "${VARDIR}/.last_good.nft" ]; then
+	    cp -f "${VARDIR}/.last_good.nft" "${VARDIR}/.rollback.nft"
+	    if ! ${NFT:-nft} -c -f "${VARDIR}/.rollback.nft" >/dev/null 2>&1; then
+		fatal_error "Rollback snapshot ${VARDIR}/.rollback.nft failed nft -c -f validation; aborting safe-$command"
+	    fi
+	fi
+    fi
+
     [ -n "$g_nolock" ] || mutex_on
 
-    if run_it ${VARDIR}/.$command $command; then
+    if g_tentative=1 run_it ${VARDIR}/.$command $command; then
 
+	_sw_rollback() {
+	    trap - HUP INT TERM
+	    if [ "$command" = "restart" -o "$command" = "reload" ]; then
+		local _rb_ok=1
+		run_it ${VARDIR}/.safe -r restore || _rb_ok=0
+		if [ -s "${VARDIR}/.rollback.nft" ]; then
+		    ${NFT:-nft} -f "${VARDIR}/.rollback.nft" || _rb_ok=0
+		fi
+		if [ "$_rb_ok" -eq 0 ]; then
+		    error_message "CRITICAL: Rollback failed; clearing firewall to prevent lockout"
+		    run_it ${VARDIR}/.$command clear || true
+		fi
+	    else
+		run_it ${VARDIR}/.$command clear || true
+	    fi
+	    [ -n "$g_nolock" ] || mutex_off
+	    echo "New configuration has been rejected and the old one restored"
+	    exit 2
+	}
+
+	trap '_sw_rollback' HUP INT TERM
 	printf "Do you want to accept the new firewall configuration? [y/n] "
 
 	if read_yesno_with_timeout $timeout ; then
+	    trap - HUP INT TERM
+	    [ -s "${VARDIR}/.nft-input" ] && cp -f "${VARDIR}/.nft-input" "${VARDIR}/.last_good.nft"
 	    echo "New configuration has been accepted"
 	else
-	    if [ "$command" = "restart" -o "$command" = "reload" ]; then
-		run_it ${VARDIR}/.safe -r restore
-	    else
-		run_it ${VARDIR}/.$command clear
-	    fi
-
-	    [ -n "$g_nolock" ] || mutex_off
-
-	    echo "New configuration has been rejected and the old one restored"
-	    exit 2
+	    _sw_rollback
 	fi
 
     fi
@@ -1542,7 +1580,15 @@ remote_capture() # $* = original arguments less the command.
 
             progress_message2 "Getting Capabilities on system $system..."
 
-            if [ $g_family -eq 4 ]; then
+            if [ "${BACKEND:-nft}" = nft ]; then
+                if [ $g_family -eq 4 ]; then
+                    if ! rsh_command "MODULESDIR=$MODULESDIR BACKEND=nft NFT=$NFT DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall-lite/shorecap" > $g_shorewalldir/capabilities; then
+                        fatal_error "Capturing capabilities on system $system failed"
+                    fi
+                elif ! rsh_command "MODULESDIR=$MODULESDIR BACKEND=nft NFT=$NFT DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall6-lite/shorecap" > $g_shorewalldir/capabilities; then
+                    fatal_error "Capturing capabilities on system $system failed"
+                fi
+            elif [ $g_family -eq 4 ]; then
                 if ! rsh_command "MODULESDIR=$MODULESDIR IPTABLES=$IPTABLES DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall-lite/shorecap" > $g_shorewalldir/capabilities; then
                     fatal_error "Capturing capabilities on system $system failed"
                 fi
@@ -1695,7 +1741,15 @@ remote_commands() # $* = original arguments less the command.
 	[ -n "$DONT_LOAD" ] && DONT_LOAD="$(echo $DONT_LOAD | tr ',' ' ')"
 
 	progress_message2 "Getting Capabilities on system $system..."
-	if [ $g_family -eq 4 ]; then
+	if [ "${BACKEND:-nft}" = nft ]; then
+	    if [ $g_family -eq 4 ]; then
+		if ! rsh_command "MODULESDIR=$MODULESDIR BACKEND=nft NFT=$NFT DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall-lite/shorecap" > $g_shorewalldir/capabilities; then
+		    fatal_error "Capturing capabilities on system $system failed"
+		fi
+	    elif ! rsh_command "MODULESDIR=$MODULESDIR BACKEND=nft NFT=$NFT DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall6-lite/shorecap" > $g_shorewalldir/capabilities; then
+		fatal_error "Capturing capabilities on system $system failed"
+	    fi
+	elif [ $g_family -eq 4 ]; then
 	    if ! rsh_command "MODULESDIR=$MODULESDIR IPTABLES=$IPTABLES DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall-lite/shorecap" > $g_shorewalldir/capabilities; then
 	        fatal_error "Capturing capabilities on system $system failed"
 	    fi

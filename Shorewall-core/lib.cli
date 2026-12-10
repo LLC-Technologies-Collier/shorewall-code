@@ -308,7 +308,11 @@ show_tc() {
     shift
 
     if [ -z "$1" ]; then
-	$g_tool -t mangle -L -n -v | $output_filter
+	if [ "${BACKEND:-nft}" = nft ]; then
+	    ${NFT:-nft} list table "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" 2>/dev/null | awk '/chain mangle_/,/^\t\}/'
+	else
+	    $g_tool -t mangle -L -n -v | $output_filter
+	fi
 	echo
     fi
 
@@ -337,6 +341,14 @@ blacklist_filter() {
 }
 
 show_bl() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	${NFT:-nft} list map "$fam" "$tbl" dynamic_src_vmap 2>/dev/null
+	echo
+	${NFT:-nft} list map "$fam" "$tbl" dynamic_dst_vmap 2>/dev/null
+	return 0
+    fi
     [ -n "$g_blacklistipset" ] && ipset -L $g_blacklistipset | blacklist_filter && echo
     $g_tool -L $g_ipt_options | \
 	awk 'BEGIN           {prnt=0; };
@@ -356,7 +368,11 @@ logwatch() # $1 = timeout -- if negative, prompt each time that
     setup_logread
 
     host=$(echo $g_hostname | sed 's/\..*$//')
-    oldrejects=$($g_tool -L -v -n | grep 'LOG')
+    if [ "${BACKEND:-nft}" = nft ]; then
+	oldrejects=$(${NFT:-nft} list table "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" 2>/dev/null | grep 'log prefix')
+    else
+	oldrejects=$($g_tool -L -v -n | grep 'LOG')
+    fi
 
     if [ $1 -lt 0 ]; then
 	timeout=$((- $1))
@@ -378,7 +394,11 @@ logwatch() # $1 = timeout -- if negative, prompt each time that
 
 	show_reset
 
-	rejects=$($g_tool -L -v -n | grep 'LOG')
+	if [ "${BACKEND:-nft}" = nft ]; then
+	    rejects=$(${NFT:-nft} list table "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" 2>/dev/null | grep 'log prefix')
+	else
+	    rejects=$($g_tool -L -v -n | grep 'LOG')
+	fi
 
 	if [ "$rejects" != "$oldrejects" ]; then
 	    oldrejects="$rejects"
@@ -704,6 +724,12 @@ list_zone() {
     local sets
     local setname
 
+    if [ "${BACKEND:-nft}" = nft ]; then
+	${NFT:-nft} list set "${g_nft_family:-ip}" "${g_nft_table:-shorewall}" "$1" 2>/dev/null || \
+	    error_message "WARNING: Dynamic zone set $1 not found in table ${g_nft_family:-ip} ${g_nft_table:-shorewall}"
+	return 0
+    fi
+
     determine_ipset_version
 
     if [ $g_family -eq 4 ]; then
@@ -912,6 +938,11 @@ show_events() {
     local file
     local base
     local currenttime
+
+    if [ "${BACKEND:-nft}" = nft ]; then
+	echo "$g_product $SHOREWALL_VERSION Events: xt_recent (/proc/net/xt_recent) is not used under BACKEND=nft."
+	return 0
+    fi
 
     if [ -f /proc/net/xt_recent/%CURRENTTIME ]; then
 	echo -127.0.0.1 > /proc/net/xt_recent/%CURRENTTIME
@@ -1203,19 +1234,35 @@ show_saves_command() {
     echo "Saved snapshots are:"
     echo
 
-    for f in ${VARDIR}/*-iptables; do
-	case $f in
-	    *\**)
-	        ;;
-	    *)
-		fn=$(basename $f)
-		fn=${fn%-iptables}
-		mtime=$(ls -lt $f | tail -n 1 | cut -d ' ' -f '6 7 8' )
-		[ $fn = "$RESTOREFILE" ] && fn="$fn (default)"
-		echo "   $mtime ${fn%-iptables}"
-		;;
-	esac
-    done
+    if [ "${BACKEND:-nft}" = nft ]; then
+	for f in ${VARDIR}/*.nft; do
+	    case $f in
+		*\**)
+		    ;;
+		*)
+		    fn=$(basename $f)
+		    fn=${fn%.nft}
+		    mtime=$(ls -lt $f | tail -n 1 | cut -d ' ' -f '6 7 8' )
+		    [ "$fn" = "$RESTOREFILE" ] && fn="$fn (default)"
+		    echo "   $mtime $fn"
+		    ;;
+	    esac
+	done
+    else
+	for f in ${VARDIR}/*-iptables; do
+	    case $f in
+		*\**)
+		    ;;
+		*)
+		    fn=$(basename $f)
+		    fn=${fn%-iptables}
+		    mtime=$(ls -lt $f | tail -n 1 | cut -d ' ' -f '6 7 8' )
+		    [ $fn = "$RESTOREFILE" ] && fn="$fn (default)"
+		    echo "   $mtime ${fn%-iptables}"
+		    ;;
+	    esac
+	done
+    fi
 
     echo
 }
@@ -1224,6 +1271,29 @@ show_saves_command() {
 # Show Command Executor
 #
 show_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	case "${1:-}" in
+	    ""|filter|nat|mangle|raw|ruleset)
+		${NFT:-nft} list table "$fam" "$tbl"
+		return $?
+		;;
+	    bl|blacklist)
+		show_bl
+		return $?
+		;;
+	    counters)
+		${NFT:-nft} list counters table "$fam" "$tbl"
+		return $?
+		;;
+	    sets)
+		${NFT:-nft} list sets table "$fam" "$tbl"
+		return $?
+		;;
+	esac
+    fi
+
     local finished
     finished=0
     local table
@@ -1914,6 +1984,19 @@ do_dump_command() {
 }
 
 dump_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	echo "=== Shorewall 6.0 nftables dump ($fam $tbl) ==="
+	${NFT:-nft} list table "$fam" "$tbl" 2>&1 || true
+	echo "=== Interfaces ==="
+	${IP:-ip} -${g_family:-4} addr show 2>&1 || true
+	echo "=== Routes ==="
+	${IP:-ip} -${g_family:-4} route show 2>&1 || true
+	echo "=== Rules ==="
+	${IP:-ip} -${g_family:-4} rule show 2>&1 || true
+	return 0
+    fi
     do_dump_command $@ | dump_filter_wrapper
 }
 
@@ -1921,6 +2004,13 @@ dump_command() {
 # Restore Comand Executor
 #
 restore_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local rfile="${VARDIR}/restore.nft"
+	[ -s "$rfile" ] || fatal_error "Restore file $rfile does not exist"
+	${NFT:-nft} -f "$rfile" || fatal_error "Failed to restore $rfile"
+	return 0
+    fi
+
     local finished
     finished=0
     local result
@@ -2050,6 +2140,38 @@ make_verbose() {
 #
 block() # $1 = command, $2 = Finished, $3 - $n addresses
 {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	local vmap="dynamic_src_vmap"
+	local verdict
+	local finished="$2"
+	case "$1" in
+	    DROP|drop)       verdict="drop" ;;
+	    logdrop)         verdict="jump filter_logdrop" ;;
+	    reject|REJECT)   verdict="jump filter_reject" ;;
+	    logreject)       verdict="jump filter_logreject" ;;
+	    *)               verdict="drop" ;;
+	esac
+	if ! chain_exists dynamic; then
+	    echo "Dynamic blacklisting is not enabled in the current $g_product configuration" >&2
+	    [ -n "$g_nolock" ] || mutex_off
+	    exit 2
+	fi
+	shift 3
+	while [ $# -gt 0 ]; do
+	    case $1 in
+		from) vmap="dynamic_src_vmap"; shift; continue ;;
+		to)   vmap="dynamic_dst_vmap"; shift; continue ;;
+	    esac
+	    if ${NFT:-nft} add element "$fam" "$tbl" "$vmap" "{ $1 : $verdict }"; then
+		echo "$1 $finished ($vmap)"
+	    fi
+	    shift
+	done
+	return 0
+    fi
+
     local chain
     chain=$1
     local finished
@@ -2174,6 +2296,19 @@ separate_list() {
 # add command executor
 #
 add_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	local target="$1"
+	local zone="$2"
+	local iface="${target%%:*}"
+	local addr="${target#*:}"
+	product_is_started || fatal_error "$g_product Not Started"
+	[ -n "$iface" ] && [ -n "$addr" ] && [ -n "$zone" ] || fatal_error "Usage: add <interface>:<host> <zone>"
+	${NFT:-nft} add element "$fam" "$tbl" "${zone}_${iface}" "{ $addr }" || fatal_error "Failed to add $addr to ${zone}_${iface}"
+	return 0
+    fi
+
     local interface host hostlist zone ipset
     if ! product_is_started ; then
 	fatal_error "$g_product Not Started"
@@ -2264,6 +2399,19 @@ add_command() {
 # delete command executor
 #
 delete_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	local target="$1"
+	local zone="$2"
+	local iface="${target%%:*}"
+	local addr="${target#*:}"
+	product_is_started || fatal_error "$g_product Not Started"
+	[ -n "$iface" ] && [ -n "$addr" ] && [ -n "$zone" ] || fatal_error "Usage: delete <interface>:<host> <zone>"
+	${NFT:-nft} delete element "$fam" "$tbl" "${zone}_${iface}" "{ $addr }" || fatal_error "Failed to delete $addr from ${zone}_${iface}"
+	return 0
+    fi
+
     local interface host hostent hostlist zone ipset
     if ! product_is_started ; then
 	fatal_error "$g_product Not Started"
@@ -2615,6 +2763,30 @@ require_started() {
 #
 allow_command() {
 
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	local vmap="dynamic_src_vmap"
+	[ -n "$g_debugging" ] && set -x
+	[ $# -eq 1 ] && missing_argument
+	require_started
+	[ -n "$g_nolock" ] || mutex_on
+	while [ $# -gt 1 ]; do
+	    shift
+	    case $1 in
+		from) vmap="dynamic_src_vmap"; continue ;;
+		to)   vmap="dynamic_dst_vmap"; continue ;;
+	    esac
+	    if ${NFT:-nft} delete element "$fam" "$tbl" "$vmap" "{ $1 }" 2>/dev/null; then
+		echo "$1 Allowed ($vmap)"
+	    else
+		echo "$1 Not Dropped or Rejected ($vmap)"
+	    fi
+	done
+	[ -n "$g_nolock" ] || mutex_off
+	return 0
+    fi
+
     local allowed
     local which
     which='-s'
@@ -2772,6 +2944,36 @@ logwatch_command() {
 # Determine which optional facilities are supported by iptables/netfilter
 #
 determine_capabilities() {
+
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	CAPVERSION=60000
+	BACKEND=nft
+	MULTIPORT=Yes
+	XMULTIPORT=Yes
+	IPRANGE_MATCH=Yes
+	COMMENTS=Yes
+	GOTO_TARGET=Yes
+	LOG_TARGET=Yes
+	IPSET_MATCH=Yes
+	IPSET_V5=Yes
+	NFACCT_MATCH=Yes
+	KLUDGEFREE=Yes
+	AUDIT_TARGET=
+	${NFT:-nft} -c -f - >/dev/null 2>&1 <<EOF && CONNTRACK_MATCH=Yes NEW_CONNTRACK_MATCH=Yes
+table $fam _sw_cap { chain c { type filter hook input priority 0; ct state established,related accept; }; }
+EOF
+	${NFT:-nft} -c -f - >/dev/null 2>&1 <<EOF && NAT_ENABLED=Yes MASQUERADE_TGT=Yes PERSISTENT_SNAT=Yes
+table $fam _sw_cap { chain post { type nat hook postrouting priority 100; masquerade; }; }
+EOF
+	${NFT:-nft} -c -f - >/dev/null 2>&1 <<EOF && RAW_TABLE=Yes NOTRACK=Yes
+table $fam _sw_cap { chain r { type filter hook prerouting priority -300; notrack; }; }
+EOF
+	${NFT:-nft} -c -f - >/dev/null 2>&1 <<EOF && MANGLE_ENABLED=Yes MANGLE_FORWARD=Yes
+table $fam _sw_cap { chain m { type filter hook forward priority -150; accept; }; }
+EOF
+	return 0
+    fi
 
     local tool
     local chain
@@ -3652,6 +3854,23 @@ blacklist_command() {
 
     [ $# -gt 0 ] || fatal_error "Missing address"
 
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	local addr="$1"
+	local tspec=""
+	if [ "$COMMAND" != 'blacklist!' ] && [ -n "$g_dbltimeout" ] && [ "$g_dbltimeout" != "0" ]; then
+	    tspec=" timeout ${g_dbltimeout}s"
+	fi
+	if ${NFT:-nft} add element "$fam" "$tbl" dynamic_src_vmap "{ $addr$tspec : drop }"; then
+	    progress_message2 "$addr Blacklisted"
+	    [ -n "$g_dbllog" ] && mylogger daemon.info "$g_product: $addr Blacklisted"
+	    return 0
+	else
+	    fatal_error "Failed to add $addr to dynamic_src_vmap"
+	fi
+    fi
+
     [ -z "$g_blacklistipset" ] && fatal_error "The blacklist command is not supported in the current $g_product configuration"
 
     case ${IPSET:=ipset} in
@@ -3708,6 +3927,24 @@ blacklist_command() {
 }
 
 save_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	local fam="${g_nft_family:-ip}"
+	local tbl="${g_nft_table:-shorewall}"
+	local rfile="${VARDIR}/restore.nft"
+	product_is_started || fatal_error "$g_product Not Started"
+	if [ -s "${VARDIR}/.last_good.nft" ]; then
+	    cp -f "${VARDIR}/.last_good.nft" "$rfile"
+	else
+	    {
+		echo "add table $fam $tbl"
+		echo "delete table $fam $tbl"
+		${NFT:-nft} list table "$fam" "$tbl"
+	    } > "$rfile"
+	fi
+	progress_message2 "Currently-running Configuration Saved to $rfile"
+	return 0
+    fi
+
     local finished
     finished=0
 
@@ -3787,6 +4024,7 @@ forget_command() {
 
     if [ -x $g_restorepath ]; then
 	rm -f $g_restorepath
+	rm -f ${g_restorepath}.nft
 	rm -f ${g_restorepath}-iptables
 	rm -f ${g_restorepath}-ipsets
 	rm -f ${g_restorepath}-arptables
@@ -3875,6 +4113,9 @@ ipdecimal_command() {
 }
 
 iptrace_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	fatal_error "iptrace is xtables-only; under BACKEND=nft use 'nft monitor trace' with 'meta nftrace set 1'"
+    fi
     if product_is_started ; then
 	$g_tool -t raw -A PREROUTING $@ -j TRACE
 	$g_tool -t raw -A OUTPUT $@ -j TRACE
@@ -3884,6 +4125,9 @@ iptrace_command() {
 }
 
 noiptrace_command() {
+    if [ "${BACKEND:-nft}" = nft ]; then
+	fatal_error "noiptrace is xtables-only; under BACKEND=nft remove the 'meta nftrace set 1' rule via nft"
+    fi
     if product_is_started ; then
 	$g_tool -t raw -D PREROUTING $@ -j TRACE
 	$g_tool -t raw -D OUTPUT $@ -j TRACE
@@ -4059,7 +4303,20 @@ lite_get_config() {
 
     [ -n "$FW" ] || FW=fw
 
-    if [ $g_family -eq 4 ]; then
+    if [ "${BACKEND:-nft}" = nft ]; then
+	if [ -n "$NFT" ]; then
+	    if [ ! -x "$NFT" ]; then
+		fatal_error "The program specified in NFT ($NFT) does not exist or is not executable"
+	    fi
+	else
+	    NFT=$(mywhich nft 2> /dev/null)
+	    if [ -z "$NFT" ] ; then
+		fatal_error "Can't find nft executable"
+	    fi
+	fi
+
+	g_tool=$NFT
+    elif [ $g_family -eq 4 ]; then
 	if [ -n "$IPTABLES" ]; then
 	    if [ ! -x "$IPTABLES" ]; then
 		fatal_error "The program specified in IPTABLES does not exist or is not executable"

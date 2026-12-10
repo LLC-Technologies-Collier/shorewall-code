@@ -129,8 +129,14 @@ shorewall_start () {
 
       printf "Restoring ipsets: "
 
-      if ! ipset -R < "$SAVE_IPSETS"; then
-	  echo_notdone
+      if [ "${BACKEND:-nft}" = nft ]; then
+	  if ! ${NFT:-nft} -f "$SAVE_IPSETS"; then
+	      echo_notdone
+	  fi
+      elif command -v ipset >/dev/null 2>&1; then
+	  if ! ipset -R < "$SAVE_IPSETS"; then
+	      echo_notdone
+	  fi
       fi
 
       echo "done."
@@ -158,11 +164,20 @@ shorewall_stop () {
       echo "Saving ipsets: "
 
       mkdir -p $(dirname "$SAVE_IPSETS")
-      if ipset -S > "${SAVE_IPSETS}.tmp"; then
-	  grep -qE -- '^(-N|create )' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
-      else
-	  rm -f "${SAVE_IPSETS}.tmp"
-	  echo_notdone
+      if [ "${BACKEND:-nft}" = nft ]; then
+	  if { ${NFT:-nft} list sets ip 2>/dev/null; ${NFT:-nft} list sets ip6 2>/dev/null; } > "${SAVE_IPSETS}.tmp"; then
+	      grep -qE -- '^[[:space:]]*set ' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
+	  else
+	      rm -f "${SAVE_IPSETS}.tmp"
+	      echo_notdone
+	  fi
+      elif command -v ipset >/dev/null 2>&1; then
+	  if ipset -S > "${SAVE_IPSETS}.tmp"; then
+	      grep -qE -- '^(-N|create )' "${SAVE_IPSETS}.tmp" && mv -f "${SAVE_IPSETS}.tmp" "$SAVE_IPSETS" || rm -f "${SAVE_IPSETS}.tmp"
+	  else
+	      rm -f "${SAVE_IPSETS}.tmp"
+	      echo_notdone
+	  fi
       fi
 
       echo "done."
