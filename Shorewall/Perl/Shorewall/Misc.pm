@@ -49,7 +49,7 @@ our @EXPORT = qw( process_tos
 		  generate_matrix
 		  );
 our @EXPORT_OK = qw( initialize );
-our $VERSION = 'MODULEVERSION';
+our $VERSION = '6.0_0';
 
 our $family;
 
@@ -676,6 +676,11 @@ sub process_stoppedrules() {
 # Generate the rules required when DOCKER=Yes
 #
 sub create_docker_rules() {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	warning_message 'DOCKER=Yes legacy xtables chain integration is not used under BACKEND=nft; Docker manages its own rules independently';
+	return;
+    }
+
     my $bridge = $config{DOCKER_BRIDGE};
 
     add_commands( $nat_table->{PREROUTING} , '[ -n "$g_docker" ] && echo "-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER" >&3' );
@@ -793,7 +798,8 @@ sub add_common_rules ( $ ) {
 	    add_rule_pair( set_optflags( new_standard_chain( 'logdrop' )  , DONT_OPTIMIZE | DONT_DELETE ), '' , 'DROP'   , $level , $tag);
 	    add_rule_pair( set_optflags( new_standard_chain( 'logreject' ), DONT_OPTIMIZE | DONT_DELETE ), '' , 'reject' , $level , $tag);
 	    $dynamicref =  set_optflags( new_standard_chain( 'dynamic' ) ,  DONT_OPTIMIZE );
-	    add_commands( $dynamicref, '[ -f ${VARDIR}/.dynamic ] && cat ${VARDIR}/.dynamic >&3' );
+	    add_commands( $dynamicref, '[ -f ${VARDIR}/.dynamic ] && cat ${VARDIR}/.dynamic >&3' )
+		unless ( $config{BACKEND} // 'nft' ) eq 'nft';
 	}
 
 	if ( $dbl & DBL_IPSET ) {
@@ -2717,7 +2723,19 @@ stop_firewall() {
 EOF
     $output->{policy} = 'ACCEPT' if $absentminded;
 
-    if ( $family == F_IPV4 ) {
+    if ( ( $config{BACKEND} // 'nft' ) eq 'nft' ) {
+	emit <<'EOF';
+    deletechain() {
+        qt ${NFT:-nft} delete chain $g_nft_family $g_nft_table "$1"
+    }
+
+    case $COMMAND in
+        stop|clear|restore)
+            ;;
+        *)
+            set +x
+EOF
+    } elsif ( $family == F_IPV4 ) {
 	emit <<'EOF';
     deletechain() {
         qt $IPTABLES -L $1 -n && qt $IPTABLES -F $1 && qt $IPTABLES -X $1

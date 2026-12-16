@@ -7,15 +7,16 @@
 [Unit]
 Description=Shorewall firewall (bootup security)
 Documentation=man:shorewall-init(8)
-Before=network.target
+Before=network-pre.target network.target
+After=nftables.service
+Conflicts=nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 EnvironmentFile=-/etc/default/shorewall-init
-StandardOutput=syslog
-ExecStart=/sbin/shorewall-init start
-ExecStop=/sbin/shorewall-init stop
+ExecStart=/usr/sbin/shorewall-init start
+ExecStop=/usr/sbin/shorewall-init stop
 
 [Install]
 WantedBy=basic.target

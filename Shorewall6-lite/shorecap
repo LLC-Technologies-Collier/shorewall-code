@@ -62,9 +62,13 @@ setup_product_environment
 
 SHOREWALL_VERSION=$(cat /usr/share/shorewall6-lite/version)
 
-[ -n "$IP6TABLES" ] || IP6TABLES=$(mywhich ip6tables)
+[ -n "$NFT" ] || NFT=$(mywhich nft)
 
-g_tool=$IP6TABLES
+g_nft_family=ip6
+g_nft_table=shorewall
+g_tool=$NFT
+BACKEND=nft
+CAPVERSION=60000
 
 VERBOSITY=0
 load_kernel_modules No

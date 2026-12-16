@@ -1,19 +1,31 @@
 #!/bin/sh
+set -e
 
 PRODUCT=$1
 
-. /etc/default/${PRODUCT}
+case "$PRODUCT" in
+    shorewall|shorewall6|shorewall-lite|shorewall6-lite)
+        ;;
+    *)
+        echo "ERROR: Invalid Shorewall product: $PRODUCT" >&2
+        exit 2
+        ;;
+esac
 
-if [ "$SAFESTOP" = 1 ]; then
-  COMMAND=stop
+if [ -r "/etc/default/${PRODUCT}" ]; then
+    . "/etc/default/${PRODUCT}"
+fi
+
+if [ "${SAFESTOP:-0}" = 1 ]; then
+    COMMAND=stop
 else
-  COMMAND=clear
+    COMMAND=clear
 fi
 
 if [ "${PRODUCT}" = shorewall6 ]; then
-  EXEC="/sbin/shorewall -6"
+    EXEC="/usr/sbin/shorewall -6"
 else
-  EXEC="/sbin/${PRODUCT}"
+    EXEC="/usr/sbin/${PRODUCT}"
 fi
 
 exec ${EXEC} ${OPTIONS} ${COMMAND}
