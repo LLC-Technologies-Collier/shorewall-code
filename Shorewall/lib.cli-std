@@ -73,6 +73,7 @@ std_get_config() {
 	    setup_logread
 	fi
 
+	[ "${BACKEND:-}" = plnft ] && BACKEND=nft
 	if [ "${BACKEND:-nft}" = nft ]; then
 	    if [ -n "$NFT" ]; then
 		if [ ! -x "$NFT" ]; then
@@ -1742,6 +1743,7 @@ remote_commands() # $* = original arguments less the command.
 	[ -n "$DONT_LOAD" ] && DONT_LOAD="$(echo $DONT_LOAD | tr ',' ' ')"
 
 	progress_message2 "Getting Capabilities on system $system..."
+	[ "${BACKEND:-}" = plnft ] && BACKEND=nft
 	if [ "${BACKEND:-nft}" = nft ]; then
 	    if [ $g_family -eq 4 ]; then
 		if ! rsh_command "MODULESDIR=$MODULESDIR BACKEND=nft NFT=$NFT DONT_LOAD=\"$DONT_LOAD\" $libexec/shorewall-lite/shorecap" > $g_shorewalldir/capabilities; then

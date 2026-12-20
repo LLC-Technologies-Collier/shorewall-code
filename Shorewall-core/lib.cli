@@ -3050,9 +3050,10 @@ logwatch_command() {
 #
 determine_capabilities() {
 
-    if [ "${BACKEND:-nft}" = nft ]; then
+    if [ "${BACKEND:-nft}" = nft ] || [ "${BACKEND:-nft}" = plnft ]; then
 	local fam="${g_nft_family:-ip}"
 	CAPVERSION=60000
+	KERNELVERSION=$(uname -r | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
 	BACKEND=nft
 	MULTIPORT=Yes
 	XMULTIPORT=Yes
@@ -4420,6 +4421,8 @@ lite_get_config() {
 
     [ -n "$FW" ] || FW=fw
 
+    [ "${BACKEND:-}" = plnft ] && BACKEND=nft
+
     if [ "${BACKEND:-nft}" = nft ]; then
 	if [ -n "$NFT" ]; then
 	    if [ ! -x "$NFT" ]; then
@@ -4905,6 +4908,40 @@ usage() # $1 = exit status
 # here if that lib is loaded below.
 #
 shorewall_cli() {
+    #
+    # Dispatch BACKEND=pynft (or BACKEND=nft when the Perl compiler is absent)
+    # to the Python shorewall-py / shorewall6-py engine before invoking Perl.
+    #
+    local _sw_prog="${g_program:-$(basename "$0")}"
+    if [ -z "${g_lite:-}" ] && { [ "$_sw_prog" = "shorewall" ] || [ "$_sw_prog" = "shorewall6" ]; }; then
+	local _sw_conf="/etc/${_sw_prog}/${_sw_prog}.conf"
+	[ -f "${CONFDIR:-}/$_sw_prog.conf" ] && _sw_conf="${CONFDIR}/$_sw_prog.conf"
+	[ -f "${CONFDIR:-}/$_sw_prog/$_sw_prog.conf" ] && _sw_conf="${CONFDIR}/$_sw_prog/$_sw_prog.conf"
+	local _sw_backend="nft"
+	if [ -f "$_sw_conf" ]; then
+	    local _val
+	    _val=$(sed -n 's/^[[:space:]]*BACKEND[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$_sw_conf" | tail -n 1)
+	    [ -n "$_val" ] && _sw_backend="$_val"
+	fi
+	local _pybin=""
+	if [ "$_sw_prog" = "shorewall6" ]; then
+	    _pybin=$(mywhich shorewall6-py 2>/dev/null || true)
+	else
+	    _pybin=$(mywhich shorewall-py 2>/dev/null || true)
+	fi
+	case "$_sw_backend" in
+	    pynft)
+		[ -n "$_pybin" ] || fatal_error "BACKEND=pynft requested, but shorewall-py is not installed"
+		exec "$_pybin" "$@"
+		;;
+	    nft)
+		if [ ! -f "${SHAREDIR:-/usr/share}/${_sw_prog}/compiler.pl" ] && [ -n "$_pybin" ]; then
+		    exec "$_pybin" "$@"
+		fi
+		;;
+	esac
+    fi
+
     g_nolock=
     #
     # We'll keep this around for a while so we don't break people's started scripts

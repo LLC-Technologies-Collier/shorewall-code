@@ -5419,7 +5419,7 @@ sub determine_nft_capabilities() {
 sub detect_capability( $ ) {
     my $capability = shift;
 
-    return detect_nft_capability( $capability ) if ( $config{BACKEND} // 'nft' ) eq 'nft';
+    return detect_nft_capability( $capability ) if ( $config{BACKEND} // 'nft' ) =~ /^(?:pl)?nft$/;
 
     my $function = $detect_capability{ $capability };
 
@@ -5448,7 +5448,7 @@ sub have_capability( $;$ ) {
 #
 sub determine_capabilities() {
 
-    return determine_nft_capabilities() if ( $config{BACKEND} // 'nft' ) eq 'nft';
+    return determine_nft_capabilities() if ( $config{BACKEND} // 'nft' ) =~ /^(?:pl)?nft$/;
 
     my $pid     = $$;
 
@@ -5952,7 +5952,7 @@ sub read_capabilities() {
 #
 sub get_capabilities($) 
 {
-    if ( ( $config{BACKEND} // 'nft' ) ne 'nft' ) {
+    if ( ( $config{BACKEND} // 'nft' ) !~ /^(?:pl)?nft$/ ) {
 	$iptables = $config{$toolNAME};
 
 	if ( $iptables ) {
