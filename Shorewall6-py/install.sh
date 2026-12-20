@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+PRODUCT=shorewall6-py
 
 if [ -n "${1:-}" ] && [ -f "$1" ]; then
     . "$1"
@@ -9,10 +10,13 @@ fi
 
 DESTDIR="${DESTDIR:-}"
 SBINDIR="${SBINDIR:-/usr/sbin}"
+LIBEXECDIR="${LIBEXECDIR:-/usr/libexec}"
 SYSTEMD="${SYSTEMD:-/lib/systemd/system}"
 
 install -d -m 0755 "${DESTDIR}${SBINDIR}"
-install -m 0755 bin/shorewall6-py "${DESTDIR}${SBINDIR}/shorewall6-py"
+sed "s|/usr/libexec/shorewall-py|${LIBEXECDIR}/shorewall-py|g" bin/shorewall6-py \
+    > "${DESTDIR}${SBINDIR}/shorewall6-py"
+chmod 0755 "${DESTDIR}${SBINDIR}/shorewall6-py"
 
 if [ -n "${SYSTEMD}" ]; then
     install -d -m 0755 "${DESTDIR}${SYSTEMD}"

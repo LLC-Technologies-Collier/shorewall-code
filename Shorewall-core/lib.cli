@@ -4935,7 +4935,7 @@ shorewall_cli() {
 		exec "$_pybin" "$@"
 		;;
 	    nft)
-		if [ ! -f "${SHAREDIR:-/usr/share}/${_sw_prog}/compiler.pl" ] && [ -n "$_pybin" ]; then
+		if [ ! -f "${SHAREDIR:-/usr/share}/shorewall/compiler.pl" ] && [ ! -f "${LIBEXECDIR:-/usr/libexec}/shorewall/compiler.pl" ] && [ -n "$_pybin" ]; then
 		    exec "$_pybin" "$@"
 		fi
 		;;

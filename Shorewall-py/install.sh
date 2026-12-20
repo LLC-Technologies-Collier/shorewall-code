@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+PRODUCT=shorewall-py
 
 if [ -n "${1:-}" ] && [ -f "$1" ]; then
     . "$1"
