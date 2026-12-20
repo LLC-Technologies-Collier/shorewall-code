@@ -1,0 +1,15 @@
+[Unit]
+Description=Shorewall6-py IPv6 nftables firewall
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/shorewall6-py start
+ExecStop=/usr/sbin/shorewall6-py stop
+ExecReload=/usr/sbin/shorewall6-py reload
+
+[Install]
+WantedBy=basic.target

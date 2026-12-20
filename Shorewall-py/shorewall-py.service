@@ -1,0 +1,15 @@
+[Unit]
+Description=Shorewall-py IPv4 nftables firewall
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/shorewall-py start
+ExecStop=/usr/sbin/shorewall-py stop
+ExecReload=/usr/sbin/shorewall-py reload
+
+[Install]
+WantedBy=basic.target

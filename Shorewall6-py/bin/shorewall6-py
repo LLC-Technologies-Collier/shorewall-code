@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+libexec = os.environ.get("LIBEXECDIR", "/usr/libexec/shorewall-py")
+if libexec not in sys.path:
+    sys.path.insert(0, libexec)
+
+from shorewall_nft.cli import main
+
+sys.exit(main())
